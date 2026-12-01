@@ -59,7 +59,7 @@ jobs:
               minSdk 24
               targetSdk 33
               versionCode Integer.parseInt(System.getenv('VC') ?: '1')
-              versionName '2.0'
+              versionName '2.1'
             }
             signingConfigs {
               k {
@@ -121,10 +121,12 @@ jobs:
             <TextView android:id="@+id/btn" android:layout_width="wrap_content" android:layout_height="wrap_content"
               android:layout_marginRight="6dp" android:background="@drawable/btn"
               android:paddingLeft="5dp" android:paddingRight="5dp" android:paddingTop="3dp" android:paddingBottom="3dp"
-              android:textColor="#FFFFFF" android:textStyle="bold" android:text="INDICES"/>
+              android:textColor="#FFFFFF" android:textStyle="bold" android:text="INDICES"
+              android:shadowColor="#000000" android:shadowRadius="3" android:shadowDx="1" android:shadowDy="1"/>
             <TextView android:id="@+id/txt" android:layout_width="0dp" android:layout_height="wrap_content"
-              android:layout_weight="1" android:singleLine="true" android:ellipsize="none"
-              android:textColor="#FFFFFF" android:textStyle="bold" android:text="BTC --   Nifty --"/>
+              android:layout_weight="1"
+              android:textColor="#FFFFFF" android:textStyle="bold" android:text="BTC --   Nifty --"
+              android:shadowColor="#000000" android:shadowRadius="3" android:shadowDx="1" android:shadowDy="1"/>
           </LinearLayout>
           EOF
 
@@ -395,17 +397,15 @@ jobs:
 
             // widget line: label price (change) - price and change share one colour
             static void add(SpannableStringBuilder b, String label, String k) {
-              b.append(label).append(" ");
+              b.append(label).append("\u00A0");
               double[] d = D.get(k);
               int s = b.length();
               boolean ok = d != null && !Double.isNaN(d[1]);
               if (d == null) b.append("--");
               else {
                 b.append(fp(k, d[0]));
-                if (ok) b.append(" (").append(fc(k, d[0] - d[1])).append(")");
+                if (ok) b.append("\u00A0(").append(fc(k, d[0] - d[1])).append(")");
               }
-              int col = !ok ? Color.WHITE : (d[0] >= d[1] ? 0xFF00E676 : 0xFFFF5252);
-              b.setSpan(new ForegroundColorSpan(col), s, b.length(), 0);
             }
           }
           EOF
