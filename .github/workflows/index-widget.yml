@@ -23,7 +23,7 @@ jobs:
             keytool -genkeypair -keystore .github/index.keystore -storepass indexw1dget -keypass indexw1dget -alias k -keyalg RSA -keysize 2048 -validity 36500 -dname "CN=Puneet"
             git config user.name github-actions
             git config user.email actions@github.com
-            git add .github/index.keystore
+            git add -f .github/index.keystore
             git commit -m "Add Index Widget signing key"
             git push
           fi
