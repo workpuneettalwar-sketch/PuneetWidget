@@ -1,0 +1,636 @@
+name: Build Index Widget
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/index-widget.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Signing key (made once, reused so updates install over old)
+        run: |
+          if [ ! -f .github/index.keystore ]; then
+            keytool -genkeypair -keystore .github/index.keystore -storepass indexw1dget -keypass indexw1dget -alias k -keyalg RSA -keysize 2048 -validity 36500 -dname "CN=Puneet"
+            git config user.name github-actions
+            git config user.email actions@github.com
+            git add .github/index.keystore
+            git commit -m "Add Index Widget signing key"
+            git push
+          fi
+      - name: Create project
+        run: |
+          P=$RUNNER_TEMP/proj
+          J=$P/app/src/main/java/com/indexwidget
+          R=$P/app/src/main/res
+          mkdir -p $J $R/layout $R/xml $R/drawable
+
+          cat > $P/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'IndexWidget'
+          include ':app'
+          EOF
+
+          cat > $P/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > $P/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+
+          cat > $P/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+            namespace 'com.indexwidget'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.indexwidget'
+              minSdk 24
+              targetSdk 33
+              versionCode Integer.parseInt(System.getenv('VC') ?: '1')
+              versionName '2.0'
+            }
+            signingConfigs {
+              k {
+                storeFile file(System.getenv('KS'))
+                storePassword 'indexw1dget'
+                keyAlias 'k'
+                keyPassword 'indexw1dget'
+              }
+            }
+            buildTypes { debug { signingConfig signingConfigs.k } }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+            }
+          }
+          EOF
+
+          cat > $P/app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <application android:label="Index Widget" android:icon="@android:drawable/sym_def_app_icon">
+              <receiver android:name=".Prov" android:exported="true">
+                <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+                <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+              </receiver>
+              <activity android:name=".Settings" android:exported="true" android:theme="@android:style/Theme.DeviceDefault.Light.Dialog">
+                <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter>
+              </activity>
+              <activity android:name=".Indices" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.Dialog"/>
+              <service android:name=".Svc" android:exported="false" android:foregroundServiceType="dataSync"/>
+            </application>
+          </manifest>
+          EOF
+
+          cat > $R/xml/widget_info.xml <<'EOF'
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+            android:minWidth="300dp" android:minHeight="40dp"
+            android:updatePeriodMillis="0"
+            android:initialLayout="@layout/widget"
+            android:resizeMode="horizontal|vertical"
+            android:widgetCategory="home_screen"
+            android:configure="com.indexwidget.Settings"/>
+          EOF
+
+          cat > $R/drawable/btn.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+            <solid android:color="#7B1FA2"/>
+            <corners android:radius="6dp"/>
+          </shape>
+          EOF
+
+          cat > $R/layout/widget.xml <<'EOF'
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+            android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:orientation="horizontal" android:gravity="center_vertical" android:padding="6dp">
+            <TextView android:id="@+id/btn" android:layout_width="wrap_content" android:layout_height="wrap_content"
+              android:layout_marginRight="6dp" android:background="@drawable/btn"
+              android:paddingLeft="5dp" android:paddingRight="5dp" android:paddingTop="3dp" android:paddingBottom="3dp"
+              android:textColor="#FFFFFF" android:textStyle="bold" android:text="INDICES"/>
+            <TextView android:id="@+id/txt" android:layout_width="0dp" android:layout_height="wrap_content"
+              android:layout_weight="1" android:singleLine="true" android:ellipsize="none"
+              android:textColor="#FFFFFF" android:textStyle="bold" android:text="BTC --   Nifty --"/>
+          </LinearLayout>
+          EOF
+
+          cat > $J/Net.java <<'EOF'
+          package com.indexwidget;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.text.SpannableStringBuilder;
+          import android.text.style.ForegroundColorSpan;
+          import java.io.*;
+          import java.net.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+          import java.util.concurrent.*;
+          import java.util.regex.*;
+          import org.json.*;
+
+          /** Price sources ported from the Stock Widget: NSE, Angel, Yahoo, Delta, bullions + own saved previous close. */
+          public class Net {
+            static Context ctx;
+            static final String UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36";
+            // same order as the Stock Widget INDICES pop-up
+            static final String[] N = {"Nifty 50","Bank Nifty","Gift Nifty","Midcap 100","Smallcap 100","India VIX","BTC","ETH","XAUUSD","Gold","Silver","Dow Jones","Nasdaq","Crude Oil","USD/INR"};
+            static final String[] K = {"NIFTY","BANKNIFTY","GIFT","MIDCAP","SMALL","VIX","BTC","ETH","XAU","GOLD","SILVER","DOW","NASDAQ","CRUDE","USDINR"};
+            static final ConcurrentHashMap<String, double[]> D = new ConcurrentHashMap<>(); // {price, prev (NaN if none), own-saved-close flag}
+            static final ConcurrentHashMap<String, String> SRC = new ConcurrentHashMap<>();
+            static final ConcurrentHashMap<String, Long> BAD = new ConcurrentHashMap<>();
+            static final ExecutorService pool = Executors.newFixedThreadPool(10);
+            interface F { double[] get() throws Exception; }
+            static class S { String n; F f; S(String n, F f) { this.n = n; this.f = f; } }
+
+            // ---------- http
+            static String[] httpGet(String url, String cookie, String ref, String ua) throws Exception {
+              HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+              c.setConnectTimeout(5000); c.setReadTimeout(5000);
+              c.setRequestProperty("User-Agent", ua);
+              c.setRequestProperty("Accept", "application/json, text/html, */*");
+              c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+              if (ref != null) c.setRequestProperty("Referer", ref);
+              if (cookie != null) c.setRequestProperty("Cookie", cookie);
+              BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream()));
+              StringBuilder b = new StringBuilder(); String l;
+              while ((l = r.readLine()) != null) b.append(l).append('\n');
+              r.close();
+              StringBuilder ck = new StringBuilder();
+              List<String> sc = c.getHeaderFields().get("Set-Cookie");
+              if (sc != null) for (String s : sc) { if (ck.length() > 0) ck.append("; "); ck.append(s.split(";")[0]); }
+              c.disconnect();
+              return new String[]{b.toString(), ck.toString()};
+            }
+
+            // ---------- Delta (mark price; previous = price / (1 + 24h change))
+            static double[] delta(String sym) throws Exception {
+              JSONObject r = new JSONObject(httpGet("https://api.india.delta.exchange/v2/tickers/" + sym, null, null, "btc-widget")[0]).getJSONObject("result");
+              double m = Double.parseDouble(r.getString("mark_price")), pv = Double.NaN;
+              try { double pct = Double.parseDouble(r.getString("mark_change_24h")); if (pct > -99) pv = m / (1 + pct / 100); } catch (Exception e) {}
+              return new double[]{m, pv};
+            }
+
+            // ---------- Yahoo (previous close from daily bars)
+            static double[] yahoo(String sym) throws Exception {
+              String body = httpGet("https://query1.finance.yahoo.com/v8/finance/chart/" + URLEncoder.encode(sym, "UTF-8") + "?interval=1d&range=5d", null, null, UA)[0];
+              JSONObject res = new JSONObject(body).getJSONObject("chart").getJSONArray("result").getJSONObject(0);
+              JSONObject meta = res.getJSONObject("meta");
+              double v = meta.getDouble("regularMarketPrice"), pv = Double.NaN;
+              try {
+                long rmt = meta.getLong("regularMarketTime");
+                JSONArray ts = res.getJSONArray("timestamp");
+                JSONArray cl = res.getJSONObject("indicators").getJSONArray("quote").getJSONObject(0).getJSONArray("close");
+                int last = ts.length() - 1;
+                int i = (rmt - ts.getLong(last) < 23 * 3600) ? last - 1 : last;
+                while (i >= 0 && cl.isNull(i)) i--;
+                if (i >= 0) { double p = cl.getDouble(i); if (p > 0) pv = p; }
+              } catch (Exception e) {}
+              return new double[]{v, pv};
+            }
+
+            // ---------- NSE website (one request = every index; needs a session cookie)
+            static String nseCk; static long nseCkT; static Map<String, double[]> nseM; static long nseT;
+            static synchronized String nseCookie() throws Exception {
+              long now = System.currentTimeMillis();
+              if (nseCk != null && now - nseCkT < 240000) return nseCk;
+              nseCk = httpGet("https://www.nseindia.com/", null, null, UA)[1];
+              nseCkT = now;
+              return nseCk;
+            }
+            static synchronized Map<String, double[]> nse() throws Exception {
+              long now = System.currentTimeMillis();
+              if (nseM != null && now - nseT < 900) return nseM;
+              String body;
+              try { body = httpGet("https://www.nseindia.com/api/allIndices", nseCookie(), "https://www.nseindia.com/", UA)[0]; }
+              catch (Exception e) { nseCk = null; throw e; }
+              JSONArray a = new JSONObject(body).getJSONArray("data");
+              Map<String, double[]> m = new HashMap<>();
+              for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                double v = o.optDouble("last", Double.NaN), pc = o.optDouble("previousClose", Double.NaN);
+                if (!Double.isNaN(v)) m.put(o.optString("index").toUpperCase(), new double[]{v, (!Double.isNaN(pc) && pc > 0) ? pc : Double.NaN});
+              }
+              nseM = m; nseT = now;
+              return m;
+            }
+            static double[] nseIdx(String name) throws Exception {
+              double[] v = nse().get(name);
+              if (v == null) throw new Exception(name + " not in NSE data");
+              return v;
+            }
+            static double[] nseGift() throws Exception {
+              String body;
+              try { body = httpGet("https://www.nseindia.com/api/NextApi/apiClient?functionName=getGiftNifty", nseCookie(), "https://www.nseindia.com/", UA)[0]; }
+              catch (Exception e) { nseCk = null; throw e; }
+              Matcher m = Pattern.compile("\"(?:LASTPRICE|lastPrice|LastTradedPrice|last)\"\\s*:\\s*\"?([0-9][0-9,]*\\.?[0-9]*)", Pattern.CASE_INSENSITIVE).matcher(body);
+              if (!m.find()) throw new Exception("gift price not in NSE reply");
+              return new double[]{Double.parseDouble(m.group(1).replace(",", "")), Double.NaN};
+            }
+
+            // ---------- Angel One public index pages
+            static final Pattern CHG = Pattern.compile("(\\d{1,3}(?:,\\d{2,3})*(?:\\.\\d+)?)\\s*[+\\-\\u2212]\\s*[\\d,]+(?:\\.\\d+)?\\s*\\(");
+            static double[] angel(String slug) throws Exception {
+              String html = httpGet("https://www.angelone.in/indices/" + slug, null, null, UA)[0];
+              String t = html.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ").replaceAll("(?s)<[^>]+>", " ").replace("&nbsp;", " ").replaceAll("\\s+", " ");
+              String g = null;
+              int i = t.indexOf("Price as of");
+              if (i > 0) { Matcher m = CHG.matcher(t.substring(Math.max(0, i - 160), i)); while (m.find()) g = m.group(1); }
+              if (g == null) { Matcher m = CHG.matcher(t); if (m.find()) g = m.group(1); }
+              if (g == null) throw new Exception("price not found for " + slug);
+              double pv = Double.NaN;
+              Matcher p = Pattern.compile("Previous\\s*Close\\D{0,12}([0-9][0-9,]*\\.?[0-9]*)", Pattern.CASE_INSENSITIVE).matcher(t);
+              if (p.find()) { try { pv = Double.parseDouble(p.group(1).replace(",", "")); } catch (Exception e) {} }
+              return new double[]{Double.parseDouble(g.replace(",", "")), pv};
+            }
+
+            // ---------- bullions.co.in (Gold / Silver in rupees)
+            static String bTxt; static long bT;
+            static final Pattern NUM = Pattern.compile("\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d+)?|\\d{4,}(?:\\.\\d+)?");
+            static synchronized String bullionsText() throws Exception {
+              long now = System.currentTimeMillis();
+              if (bTxt != null && now - bT < 10000) return bTxt;
+              String html = ""; Exception last = null;
+              for (String u : new String[]{"https://bullions.co.in/", "https://bullions.co.in/location/new-delhi/"}) {
+                try {
+                  html = httpGet(u, null, null, UA)[0];
+                  if (Pattern.compile("(?i)Gold\\W{1,4}24").matcher(html).find()) break;
+                } catch (Exception e) { last = e; }
+              }
+              if (html.isEmpty()) throw last != null ? last : new Exception("bullions.co.in not reachable");
+              bTxt = html.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ").replaceAll("(?s)<[^>]+>", " ")
+                .replace("&nbsp;", " ").replace("&#8377;", " ").replace("&amp;", "&").replaceAll("\\s+", " ");
+              bT = now;
+              return bTxt;
+            }
+            static double[] bullion(String kind) throws Exception {
+              String text = bullionsText();
+              String re; double hi = 1000000;
+              switch (kind) {
+                case "mcx": re = "Gold\\W{1,6}India\\W{1,4}(?:MCX|commodity exchange)"; break;
+                case "24k": re = "Gold\\W{1,4}24\\W{0,3}(?:Karat|Carat|K)"; break;
+                case "silver": re = "Silver\\W{1,6}India\\W{1,4}(?:MCX|commodity exchange)"; hi = 5000000; break;
+                default: re = "Silver\\W{1,4}999"; hi = 5000000;
+              }
+              Matcher m = Pattern.compile(re, Pattern.CASE_INSENSITIVE).matcher(text);
+              while (m.find()) {
+                String win = text.substring(m.end(), Math.min(text.length(), m.end() + 400));
+                Matcher n = NUM.matcher(win);
+                while (n.find()) {
+                  double v = Double.parseDouble(n.group().replace(",", ""));
+                  if (v >= 30000 && v <= hi) return new double[]{v, Double.NaN};
+                }
+              }
+              throw new Exception("not found on bullions.co.in");
+            }
+
+            // ---------- ordered sources per index: the first one that answers wins
+            static S nse(String n) { return new S("NSE", () -> nseIdx(n)); }
+            static S ya(String s) { return new S("Yahoo", () -> yahoo(s)); }
+            static S an(String s) { return new S("Angel", () -> angel(s)); }
+            static S de(String s) { return new S("Delta", () -> delta(s)); }
+            static List<S> src(String k) {
+              List<S> l = new ArrayList<>();
+              switch (k) {
+                case "NIFTY": l.add(nse("NIFTY 50")); l.add(ya("^NSEI")); l.add(an("nifty-50")); break;
+                case "BANKNIFTY": l.add(nse("NIFTY BANK")); l.add(ya("^NSEBANK")); l.add(an("nifty-bank")); break;
+                case "GIFT": l.add(new S("NSE", () -> nseGift())); l.add(an("gift-nifty")); break;
+                case "MIDCAP": l.add(nse("NIFTY MIDCAP 100")); l.add(ya("NIFTY_MIDCAP_100.NS")); l.add(an("nifty-midcap-100")); break;
+                case "SMALL": l.add(nse("NIFTY SMALLCAP 100")); l.add(ya("^CNXSC")); l.add(an("nifty-smallcap-100")); break;
+                case "VIX": l.add(nse("INDIA VIX")); l.add(ya("^INDIAVIX")); l.add(an("india-vix")); break;
+                case "BTC": l.add(de("BTCUSD")); break;
+                case "ETH": l.add(de("ETHUSD")); break;
+                case "XAU": l.add(de("XAUUSD")); l.add(ya("GC=F")); break;
+                case "GOLD": l.add(new S("bullions", () -> bullion("24k"))); l.add(new S("bullions MCX", () -> bullion("mcx"))); break;
+                case "SILVER": l.add(new S("bullions", () -> bullion("silver"))); l.add(new S("bullions 999", () -> bullion("silver999"))); break;
+                case "DOW": l.add(ya("^DJI")); break;
+                case "NASDAQ": l.add(ya("^IXIC")); break;
+                case "CRUDE": l.add(ya("CL=F")); break;
+                case "USDINR": l.add(ya("INR=X")); break;
+              }
+              return l;
+            }
+
+            // ---------- own record of the previous day's last price (used when a source gives no previous close)
+            static class Ref { String day = ""; double last, prev; long saved; }
+            static final ConcurrentHashMap<String, Ref> REF = new ConcurrentHashMap<>();
+            static double num(String s) { try { return Double.parseDouble(s); } catch (Exception e) { return 0; } }
+            static String today() {
+              SimpleDateFormat f = new SimpleDateFormat("yyyyMMdd", Locale.US);
+              f.setTimeZone(TimeZone.getTimeZone("Asia/Kolkata"));
+              return f.format(new Date());
+            }
+            static synchronized double refPrev(String k, double price) {
+              if (ctx == null) return -1;
+              SharedPreferences p = ctx.getSharedPreferences("ref", 0);
+              long now = System.currentTimeMillis(); String day = today();
+              Ref st = REF.get(k);
+              if (st == null) {
+                st = new Ref();
+                st.day = p.getString("rd_" + k, "");
+                st.last = num(p.getString("rl_" + k, ""));
+                st.prev = num(p.getString("rp_" + k, ""));
+                REF.put(k, st);
+              }
+              boolean save = now - st.saved > 30000;
+              if (!st.day.equals(day)) { if (st.last > 0) st.prev = st.last; st.day = day; save = true; }
+              st.last = price;
+              if (save) {
+                st.saved = now;
+                p.edit().putString("rd_" + k, st.day).putString("rl_" + k, String.valueOf(st.last)).putString("rp_" + k, String.valueOf(st.prev)).apply();
+              }
+              return st.prev > 0 ? st.prev : -1;
+            }
+
+            static void fetch(String k) {
+              List<S> l = src(k);
+              for (int i = 0; i < l.size(); i++) {
+                S s = l.get(i);
+                String bk = k + ":" + s.n;
+                Long bu = BAD.get(bk);
+                if (bu != null && bu > System.currentTimeMillis() && i < l.size() - 1) continue;
+                try {
+                  double[] r = s.f.get();
+                  double price = r[0], prev = r[1], own = 0;
+                  double ref = refPrev(k, price);
+                  if (Double.isNaN(prev) || prev <= 0) { if (ref > 0) { prev = ref; own = 1; } else prev = Double.NaN; }
+                  D.put(k, new double[]{price, prev, own});
+                  SRC.put(k, s.n);
+                  return;
+                } catch (Exception e) { BAD.put(bk, System.currentTimeMillis() + 30000); }
+              }
+            }
+
+            static void all() {
+              List<Callable<Object>> t = new ArrayList<>();
+              for (String k : K) { final String kk = k; t.add(() -> { fetch(kk); return null; }); }
+              try { pool.invokeAll(t); } catch (Exception e) {}
+            }
+
+            // ---------- formats (same as the Stock Widget pop-up)
+            static boolean inr(String k) { return k.equals("GOLD") || k.equals("SILVER"); }
+            static String fp(String k, double v) {
+              if (k.equals("USDINR")) return String.format(Locale.US, "\u20B9%.2f", v);
+              if (inr(k)) return String.format(Locale.US, "\u20B9%,.0f", v);
+              return String.format(Locale.US, v >= 10000 ? "%,.0f" : "%,.1f", v);
+            }
+            static String fc(String k, double d) {
+              if (k.equals("USDINR")) return String.format(Locale.US, "%+.2f", d);
+              return String.format(Locale.US, Math.abs(d) >= 100 ? "%+,.0f" : "%+,.1f", d);
+            }
+
+            // widget line: label price (change) - price and change share one colour
+            static void add(SpannableStringBuilder b, String label, String k) {
+              b.append(label).append(" ");
+              double[] d = D.get(k);
+              int s = b.length();
+              boolean ok = d != null && !Double.isNaN(d[1]);
+              if (d == null) b.append("--");
+              else {
+                b.append(fp(k, d[0]));
+                if (ok) b.append(" (").append(fc(k, d[0] - d[1])).append(")");
+              }
+              int col = !ok ? Color.WHITE : (d[0] >= d[1] ? 0xFF00E676 : 0xFFFF5252);
+              b.setSpan(new ForegroundColorSpan(col), s, b.length(), 0);
+            }
+          }
+          EOF
+
+          cat > $J/Prov.java <<'EOF'
+          package com.indexwidget;
+          import android.app.PendingIntent;
+          import android.appwidget.*;
+          import android.content.*;
+          import android.text.SpannableStringBuilder;
+          import android.util.TypedValue;
+          import android.widget.RemoteViews;
+          public class Prov extends AppWidgetProvider {
+            public void onUpdate(Context c, AppWidgetManager m, int[] ids) { Net.ctx = c.getApplicationContext(); Svc.start(c); draw(c); }
+            public void onEnabled(Context c) { Net.ctx = c.getApplicationContext(); Svc.start(c); }
+            public void onDisabled(Context c) { c.stopService(new Intent(c, Svc.class)); }
+            static void draw(Context c) {
+              Net.ctx = c.getApplicationContext();
+              AppWidgetManager m = AppWidgetManager.getInstance(c);
+              int[] ids = m.getAppWidgetIds(new ComponentName(c, Prov.class));
+              if (ids.length == 0) return;
+              SharedPreferences p = c.getSharedPreferences("w", 0);
+              int sz = p.getInt("size", 12), al = p.getInt("alpha", 40);
+              SpannableStringBuilder b = new SpannableStringBuilder();
+              Net.add(b, "BTC", "BTC");
+              b.append("   ");
+              Net.add(b, "Nifty", "NIFTY");
+              RemoteViews r = new RemoteViews(c.getPackageName(), R.layout.widget);
+              r.setTextViewText(R.id.txt, b);
+              r.setTextViewTextSize(R.id.txt, TypedValue.COMPLEX_UNIT_SP, sz);
+              r.setTextViewTextSize(R.id.btn, TypedValue.COMPLEX_UNIT_SP, Math.max(7, sz * 0.6f));
+              r.setInt(R.id.root, "setBackgroundColor", ((al * 255 / 100) << 24));
+              int fl = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
+              r.setOnClickPendingIntent(R.id.txt, PendingIntent.getActivity(c, 1,
+                new Intent(c, Settings.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), fl));
+              r.setOnClickPendingIntent(R.id.btn, PendingIntent.getActivity(c, 2,
+                new Intent(c, Indices.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), fl));
+              m.updateAppWidget(ids, r);
+            }
+          }
+          EOF
+
+          cat > $J/Svc.java <<'EOF'
+          package com.indexwidget;
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          public class Svc extends Service {
+            static volatile boolean list;
+            volatile boolean stop;
+            Thread t;
+            static void start(Context c) {
+              try {
+                Intent i = new Intent(c, Svc.class);
+                if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+              } catch (Exception e) {}
+            }
+            public IBinder onBind(Intent i) { return null; }
+            public void onDestroy() { stop = true; t = null; }
+            public int onStartCommand(Intent i, int f, int id) {
+              Net.ctx = getApplicationContext();
+              Notification.Builder nb;
+              if (Build.VERSION.SDK_INT >= 26) {
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                nm.createNotificationChannel(new NotificationChannel("w", "Prices", NotificationManager.IMPORTANCE_MIN));
+                nb = new Notification.Builder(this, "w");
+              } else nb = new Notification.Builder(this);
+              startForeground(7, nb.setSmallIcon(android.R.drawable.ic_menu_info_details).setContentTitle("Index Widget").build());
+              if (t == null) {
+                stop = false;
+                t = new Thread(() -> {
+                  int n = 0;
+                  while (!stop) {
+                    if (list) Net.all();
+                    else {
+                      Net.fetch("BTC");
+                      if (n % 3 == 0) Net.fetch("NIFTY");
+                      // Gold, Silver, Gift polled in the background so their own previous-day record stays current
+                      if (n % 30 == 0) for (String k : new String[]{"GOLD", "SILVER", "GIFT"}) { final String kk = k; Net.pool.execute(() -> Net.fetch(kk)); }
+                    }
+                    Prov.draw(this);
+                    n++;
+                    try { Thread.sleep(1000); } catch (Exception e) {}
+                  }
+                });
+                t.start();
+              }
+              return START_STICKY;
+            }
+          }
+          EOF
+
+          cat > $J/Settings.java <<'EOF'
+          package com.indexwidget;
+          import android.app.Activity;
+          import android.appwidget.AppWidgetManager;
+          import android.content.*;
+          import android.os.Bundle;
+          import android.widget.*;
+          public class Settings extends Activity {
+            protected void onCreate(Bundle sv) {
+              super.onCreate(sv);
+              int id = getIntent().getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 0);
+              if (id != 0) setResult(RESULT_OK, new Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id));
+              SharedPreferences p = getSharedPreferences("w", 0);
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(LinearLayout.VERTICAL);
+              l.setPadding(48, 32, 48, 32);
+              bar(l, p, "Text size", "size", 8, 50, 12);
+              bar(l, p, "Background opacity %", "alpha", 0, 100, 40);
+              Button done = new Button(this);
+              done.setText("Done");
+              done.setOnClickListener(v -> finish());
+              l.addView(done);
+              setContentView(l);
+              Svc.start(this);
+              Prov.draw(this);
+            }
+            void bar(LinearLayout l, SharedPreferences p, String name, String key, int min, int max, int def) {
+              TextView t = new TextView(this);
+              SeekBar s = new SeekBar(this);
+              s.setMax(max - min);
+              s.setProgress(p.getInt(key, def) - min);
+              t.setText(name + ": " + p.getInt(key, def));
+              s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar x, int v, boolean u) {
+                  p.edit().putInt(key, v + min).apply();
+                  t.setText(name + ": " + (v + min));
+                  Prov.draw(Settings.this);
+                }
+                public void onStartTrackingTouch(SeekBar x) {}
+                public void onStopTrackingTouch(SeekBar x) {}
+              });
+              l.addView(t);
+              l.addView(s);
+            }
+          }
+          EOF
+
+          cat > $J/Indices.java <<'EOF'
+          package com.indexwidget;
+          import android.app.Activity;
+          import android.graphics.Color;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.*;
+          import android.view.Gravity;
+          import android.view.ViewGroup;
+          import android.widget.*;
+          import java.util.Locale;
+          public class Indices extends Activity {
+            int n = Net.N.length;
+            TextView[] b = new TextView[n], c = new TextView[n];
+            TextView foot;
+            Handler h = new Handler();
+            Runnable r = this::ref;
+            TextView tv(String s, int sp, int col, boolean bold) {
+              TextView t = new TextView(this);
+              t.setText(s); t.setTextSize(sp); t.setTextColor(col);
+              if (bold) t.setTypeface(null, android.graphics.Typeface.BOLD);
+              return t;
+            }
+            protected void onCreate(Bundle sv) {
+              super.onCreate(sv);
+              Net.ctx = getApplicationContext();
+              ScrollView sc = new ScrollView(this);
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(LinearLayout.VERTICAL);
+              l.setPadding(40, 36, 40, 36);
+              GradientDrawable g = new GradientDrawable();
+              g.setColor(0xFF262626); g.setCornerRadius(48);
+              l.setBackground(g);
+              l.addView(tv("Indices", 20, Color.WHITE, false));
+              TextView sub = tv("Prices vs previous close", 16, 0xFFB0B0B0, true);
+              sub.setPadding(0, 24, 0, 8);
+              l.addView(sub);
+              for (int i = 0; i < n; i++) {
+                LinearLayout row = new LinearLayout(this);
+                row.setPadding(0, 14, 0, 14);
+                TextView a = tv(Net.N[i], 15, 0xFFC8C8C8, true);
+                b[i] = tv("--", 15, 0xFFC8C8C8, false);
+                c[i] = tv("", 15, Color.WHITE, true);
+                b[i].setGravity(Gravity.RIGHT);
+                c[i].setGravity(Gravity.RIGHT);
+                row.addView(a, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
+                row.addView(b[i], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+                row.addView(c[i], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f));
+                l.addView(row);
+              }
+              foot = tv("", 11, 0xFF9E9E9E, false);
+              foot.setPadding(0, 20, 0, 0);
+              l.addView(foot);
+              sc.addView(l);
+              setContentView(sc);
+              getWindow().setBackgroundDrawable(new ColorDrawable(0));
+              getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+            void ref() {
+              StringBuilder sb = new StringBuilder("Sources: ");
+              for (int i = 0; i < n; i++) {
+                String k = Net.K[i];
+                String s = Net.SRC.get(k);
+                sb.append(i > 0 ? ", " : "").append(k).append("=").append(s == null ? "-" : s);
+                double[] d = Net.D.get(k);
+                if (d == null) continue;
+                b[i].setText(Net.fp(k, d[0]));
+                if (Double.isNaN(d[1])) { c[i].setText("n/a"); c[i].setTextColor(Color.GRAY); continue; }
+                double diff = d[0] - d[1];
+                c[i].setText(Net.fc(k, diff) + String.format(Locale.US, " (%+.2f%%)", diff / d[1] * 100) + (d[2] > 0 ? "*" : ""));
+                c[i].setTextColor(diff >= 0 ? 0xFF00C853 : 0xFFFF5252);
+              }
+              foot.setText(sb.append("\n* change is vs the widget's own saved close of the previous day"));
+              h.postDelayed(r, 1000);
+            }
+            protected void onResume() { super.onResume(); Svc.list = true; Svc.start(this); h.post(r); }
+            protected void onPause() { super.onPause(); Svc.list = false; h.removeCallbacks(r); }
+          }
+          EOF
+      - name: Build APK
+        run: |
+          cd $RUNNER_TEMP/proj
+          export KS=$GITHUB_WORKSPACE/.github/index.keystore
+          export VC=$(( ($(date +%s) - 1767225600) / 60 ))
+          gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: index-widget-apk
+          path: ${{ runner.temp }}/proj/app/build/outputs/apk/debug/app-debug.apk
