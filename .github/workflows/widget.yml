@@ -1759,6 +1759,24 @@ jobs:
                   } catch (_: Exception) {}
               }
 
+              /** A strategy left Live-Entered: Tradetron clears its exit level then, so drop any TRIG exit trigger on it (beep if one was placed). */
+              private fun trigExited(name: String) {
+                  try {
+                      val norm = { x: String -> x.lowercase().replace(Regex("[^a-z0-9]"), "") }
+                      val a = com.btcwidget.Trigs.load(this)
+                      val out = org.json.JSONArray()
+                      var hit: org.json.JSONObject? = null
+                      for (i in 0 until a.length()) {
+                          val o = a.optJSONObject(i) ?: continue
+                          val tn = com.btcwidget.Trigs.TT_NAME[o.optString("s")] ?: o.optString("s")
+                          if (o.optString("t") == "xp" && norm(tn) == norm(name)) { if (hit == null) hit = o } else out.put(o)
+                      }
+                      val h = hit ?: return
+                      com.btcwidget.Trigs.save(this, out)
+                      alert(8, "✖ ${h.optString("s")} EXITED", "${h.optString("s")} trade closed (your exit trigger was at ${h.optString("p")}). Check the trade.", true)
+                  } catch (_: Exception) {}
+              }
+
               private fun checkAlerts(rows: List<Row>, now: Long) {
                   val bad = ArrayList<String>()
                   val changes = ArrayList<String>()
@@ -1772,6 +1790,7 @@ jobs:
                           // paused / un-paused strategies never notify
                           if (old != null && st != "paused" && old != "paused") changes.add("${r.name.ifEmpty { r.id }}: ${r.status}")
                           if (old != null && st == "liveentered" && !acct2) trigEntered(r.name)
+                          if (old == "liveentered" && st != "liveentered" && st != "livetranching" && !acct2) trigExited(r.name)
                       }
                       val dur = now - (since[k] ?: now)
                       val trigger = when {
@@ -2498,6 +2517,7 @@ jobs:
           import android.content.Intent
           import android.graphics.Color
           import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
           import android.media.AudioManager
           import android.media.ToneGenerator
           import android.os.Build
@@ -2534,13 +2554,13 @@ jobs:
               fun load(c: Context): JSONArray = try { JSONArray(Prefs.str(c, "trigs").ifEmpty { "[]" }) } catch (_: Exception) { JSONArray() }
               fun save(c: Context, a: JSONArray) { Prefs.sp(c).edit().putString("trigs", a.toString()).apply() }
 
-              /** Enter link "...&key=go&value=1" -> "...&key=px&value=<price>". Null if no usable link saved. */
-              fun pxLink(c: Context, enterKey: String, price: String): String? {
+              /** Enter link "...&key=go&value=1" -> "...&key=<var>&value=<price>" (px = entry trigger, xpx = exit trigger). Null if no usable link saved. */
+              fun pxLink(c: Context, enterKey: String, price: String, v: String = "px"): String? {
                   val go = Prefs.str(c, "link_$enterKey").trim()
                   if (!go.contains("key=go")) return null
                   val base = go.replace(Regex("[?&]key=go(&value=[^&]*)?"), "")
                   val sep = if (base.contains("?")) "&" else "?"
-                  return (if (base.contains("://")) base else "https://$base") + sep + "key=px&value=" + price
+                  return (if (base.contains("://")) base else "https://$base") + sep + "key=" + v + "&value=" + price
               }
 
               fun get(link: String): String = try {
@@ -2677,10 +2697,14 @@ jobs:
                   val price = EditText(this).apply { hint = "Price"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }
                   root.addView(price)
                   val r1 = row()
-                  r1.addView(Button(this).apply { text = "SET"; setOnClickListener { setTrigger(strat.selectedItemPosition, price.text.toString().trim()) } },
-                      LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                  r1.addView(Button(this).apply { text = "CANCEL"; setOnClickListener { cancelTrigger(strat.selectedItemPosition, true) } },
-                      LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  r1.addView(Button(this).apply { text = "ENTRY"; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
+                      background = GradientDrawable().apply { setColor(0xFF1E8E3E.toInt()); cornerRadius = px(6).toFloat() }
+                      setOnClickListener { setTrigger(strat.selectedItemPosition, price.text.toString().trim(), "px"); price.setText("") } },
+                      LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(4) })
+                  r1.addView(Button(this).apply { text = "EXIT"; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
+                      background = GradientDrawable().apply { setColor(0xFFC62828.toInt()); cornerRadius = px(6).toFloat() }
+                      setOnClickListener { setTrigger(strat.selectedItemPosition, price.text.toString().trim(), "xp"); price.setText("") } },
+                      LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = px(4) })
                   root.addView(r1)
 
                   // ---- price alert (beep only) ----
@@ -2748,14 +2772,17 @@ jobs:
                       val o = a.optJSONObject(i) ?: continue
                       val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                       val txt = when (o.optString("t")) {
-                          "px" -> "🎯 ${o.optString("s")} at ${o.optString("p")}  (set ${tf.format(Date(o.optLong("set")))})"
+                          "px" -> "▲ ${o.optString("s")} ENTRY at ${o.optString("p")}  (set ${tf.format(Date(o.optLong("set")))})"
+                          "xp" -> "✖ ${o.optString("s")} EXIT at ${o.optString("p")}  (set ${tf.format(Date(o.optLong("set")))})"
                           "al" -> "🔔 BTC ${when (o.optInt("d")) { 1 -> "rises to "; -1 -> "falls to "; else -> "at " }}${o.optString("ps")}" +
                               o.optString("note").let { if (it.isEmpty()) "" else "  $it" }
                           else -> "⏰ ${df.format(Date(o.optLong("at")))}  ${o.optString("note")}"
                       }
-                      r.addView(TextView(this).apply { text = txt; textSize = 14f }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                      r.addView(TextView(this).apply { text = txt; textSize = 14f
+                          if (o.optString("t") == "xp") setTextColor(0xFFC62828.toInt()) else if (o.optString("t") == "px") setTextColor(0xFF1E8E3E.toInt()) },
+                          LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                       r.addView(Button(this).apply { text = "✕"; setOnClickListener {
-                          if (o.optString("t") == "px") cancelTrigger(Trigs.STRATS.indexOfFirst { it.first == o.optString("s") }, true)
+                          if (o.optString("t") == "px" || o.optString("t") == "xp") cancelTrigger(Trigs.STRATS.indexOfFirst { it.first == o.optString("s") }, true, o.optString("t"))
                           else if (o.optString("t") == "al") { val st = o.optLong("set"); remove { it.optString("t") == "al" && it.optLong("set") == st }; refresh() }
                           else { Trigs.unschedule(this@TriggerActivity, o.optInt("id")); remove { it.optString("t") == "rem" && it.optInt("id") == o.optInt("id") }; refresh() }
                       } })
@@ -2780,34 +2807,40 @@ jobs:
                   }.start()
               }
 
-              private fun setTrigger(idx: Int, p: String) {
+              /** kind "px" = entry trigger, "xp" = exit trigger (sent to Tradetron as xpx; Tradetron exits all lots 24/7). */
+              private fun setTrigger(idx: Int, p: String, kind: String) {
                   if (idx < 0) return
                   val (name, key) = Trigs.STRATS[idx]
                   val v = p.toDoubleOrNull()
                   if (v == null || v <= 0) { toast("Enter a price"); return }
                   if (!Prefs.armed(this)) { toast("Locked: tick Lock first"); return }
                   val ps = if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
-                  val link = Trigs.pxLink(this, key, ps) ?: run { toast("Add the $name Enter link in widget settings first"); return }
+                  val ex = kind == "xp"
+                  val link = Trigs.pxLink(this, key, ps, if (ex) "xpx" else "px") ?: run { toast("Add the $name Enter link in widget settings first"); return }
+                  val what = "$name ${if (ex) "EXIT" else "ENTRY"} trigger at $ps"
                   val go = {
-                      send(link, "$name trigger at $ps") {
-                          remove { it.optString("t") == "px" && it.optString("s") == name }   // a new trigger replaces the old one
-                          val a = Trigs.load(this); a.put(JSONObject().put("t", "px").put("s", name).put("p", ps).put("set", System.currentTimeMillis())); Trigs.save(this, a)
+                      send(link, what) {
+                          remove { it.optString("t") == kind && it.optString("s") == name }   // a new trigger replaces the old one
+                          val a = Trigs.load(this); a.put(JSONObject().put("t", kind).put("s", name).put("p", ps).put("set", System.currentTimeMillis())); Trigs.save(this, a)
                           refresh()
                       }
                   }
                   if (Prefs.sp(this).getBoolean("mconfirm", true))
-                      AlertDialog.Builder(this).setTitle("Set $name trigger at $ps?")
-                          .setMessage("$name will enter when BTC touches $ps.").setPositiveButton("SET") { _, _ -> go() }
+                      AlertDialog.Builder(this).setTitle("Set $what?")
+                          .setMessage(if (ex) "$name will EXIT all lots when BTC touches $ps (Tradetron, 24/7)." else "$name will enter when BTC touches $ps.")
+                          .setPositiveButton("SET") { _, _ -> go() }
                           .setNegativeButton("Cancel", null).show()
                   else go()
               }
 
-              private fun cancelTrigger(idx: Int, ask: Boolean) {
+              private fun cancelTrigger(idx: Int, ask: Boolean, kind: String = "px") {
                   if (idx < 0) return
                   val name = Trigs.STRATS[idx].first
-                  val link = Trigs.pxLink(this, Trigs.STRATS[idx].second, "0") ?: run { toast("Add the $name Enter link in widget settings first"); return }
-                  val go = { send(link, "$name trigger cancel") { remove { it.optString("t") == "px" && it.optString("s") == name }; refresh() } }
-                  if (ask) AlertDialog.Builder(this).setTitle("Cancel $name trigger?").setPositiveButton("YES") { _, _ -> go() }
+                  val ex = kind == "xp"
+                  val link = Trigs.pxLink(this, Trigs.STRATS[idx].second, "0", if (ex) "xpx" else "px") ?: run { toast("Add the $name Enter link in widget settings first"); return }
+                  val what = "$name ${if (ex) "EXIT" else "ENTRY"} trigger cancel"
+                  val go = { send(link, what) { remove { it.optString("t") == kind && it.optString("s") == name }; refresh() } }
+                  if (ask) AlertDialog.Builder(this).setTitle("Cancel $name ${if (ex) "EXIT" else "ENTRY"} trigger?").setPositiveButton("YES") { _, _ -> go() }
                       .setNegativeButton("No", null).show()
                   else go()
               }
