@@ -2901,14 +2901,14 @@ jobs:
 
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
-                  title = "LEVELS"
+                  requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
                   val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(14), px(4), px(14), px(14)) }
-                  btcTv = TextView(this).apply { textSize = 22f; setTypeface(null, Typeface.BOLD); setPadding(0, 0, 0, px(6)) }
+                  btcTv = TextView(this).apply { textSize = 24f; setTypeface(null, Typeface.BOLD); setPadding(0, px(6), 0, px(8)) }
                   root.addView(btcTv)
                   body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                   root.addView(body)
                   root.addView(TextView(this).apply {
-                      text = "Live from Tradetron every 3 s · R = lock R"; textSize = 11f; setTextColor(Color.GRAY); setPadding(0, px(6), 0, 0)
+                      text = "Live from Tradetron every 3 s · green = where the stop is now"; textSize = 11f; setTextColor(Color.GRAY); setPadding(0, px(6), 0, 0)
                   })
                   setContentView(android.widget.ScrollView(this).apply { addView(root) })
                   window.setLayout((resources.displayMetrics.widthPixels * 0.94).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -2962,16 +2962,16 @@ jobs:
                       orientation = LinearLayout.VERTICAL; setPadding(px(10), px(8), px(10), px(8))
                       background = GradientDrawable().apply { setStroke(px(1), 0xFF3A3F47.toInt()); cornerRadius = px(8).toFloat() }
                   }
-                  fun line(t: String, size: Float = 14f, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+                  fun line(t: String, size: Float = 15f, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
                       text = t; textSize = size; setTextColor(color); if (bold) setTypeface(null, Typeface.BOLD)
                   }
-                  val green = 0xFF22C55E.toInt(); val red = 0xFFEF4444.toInt(); val amber = 0xFFFBBF24.toInt()
+                  val amber = 0xFFFBBF24.toInt(); val red = 0xFFEF4444.toInt()
                   val head = line(c.name, 16f, Color.WHITE, true)
                   box.addView(head)
                   val ent = v?.get("ent") ?: 0.0
                   if (err != null && v == null) { box.addView(line(err, 13f, red)); return wrap(box) }
                   if (v == null) { box.addView(line("reading…", 13f, Color.GRAY)); return wrap(box) }
-                  if (ent <= 0) { head.text = c.name + "   · no open trade"; head.setTextColor(Color.GRAY); return wrap(box) }
+                  if (ent <= 0) { head.text = c.name + "  · no open trade"; head.setTextColor(Color.GRAY); return wrap(box) }
 
                   val d = c.dir
                   val sl0 = v["sl0"] ?: 0.0
@@ -2984,30 +2984,36 @@ jobs:
                   if (lr < c.minLR) lr = c.minLR
                   if (r > 0 && lr > r) lr = r
                   val k = if (lr > 0) maxOf(0, floor(d * (ex - ent) / lr).toInt()) else 0
-                  val locked = d * (sl - ent)
-                  head.text = c.name + "   " + (if (d > 0) "LONG" else "SHORT") + " · lock R " + f0(lr)
+                  head.text = c.name + " · lock R " + f0(lr)
+                  box.addView(line("Entry   " + f0(ent), 16f, Color.WHITE, true))
 
-                  box.addView(line("Entry " + f0(ent) + "    Stop " + f0(sl) + " (" + sg(locked) + ")", 15f,
-                      if (locked > 0) green else if (locked < 0) red else Color.WHITE, true))
-                  val nowTxt = if (ltp > 0) "    Now " + sg(d * (ltp - ent)) + " · " + f0(d * (ltp - sl)) + " to stop" else ""
-                  box.addView(line((if (d > 0) "High " else "Low ") + f0(ex) + " (" + sg(d * (ex - ent)) + ")" + nowTxt, 13f, Color.LTGRAY))
-
-                  data class Row(val at: Double, val txt: String, val fib: Boolean)
+                  // ladder rows: SL, then R1, R2 ... (kept after they are reached); the row the trade is on now is highlighted
+                  data class Row(val lbl: String, val at: Double, val stop: String)
                   val rows = ArrayList<Row>()
-                  for (i in k + 1..k + 3) {
-                      val to = if (i == 1) ent else ent + d * (i - 1) * lr
-                      rows.add(Row(ent + d * i * lr, f0(ent + d * i * lr) + " (+${i}R)  →  stop " + f0(to), false))
+                  rows.add(Row("SL", sl0, ""))
+                  var n = maxOf(3, k + 2)
+                  if (tgt > 0 && lr > 0) n = maxOf(n, minOf(15, kotlin.math.ceil(d * (tgt - ent) / lr).toInt()))
+                  for (i in 1..n) rows.add(Row("R$i", ent + d * i * lr, f0(if (i == 1) ent else ent + d * (i - 1) * lr)))
+                  val ladderStop = if (k >= 1) ent + d * (k - 1) * lr else sl0
+                  val fibLocked = d * (sl - ladderStop) > 0.5
+                  for ((i, rw) in rows.withIndex()) {
+                      val on = i == minOf(k, rows.size - 1) && !fibLocked
+                      val t = String.format(Locale.US, "%-4s%,9.0f", rw.lbl, rw.at) + (if (rw.stop.isNotEmpty()) "  –  Stop " + rw.stop else "")
+                      box.addView(row(t, on, Color.WHITE))
                   }
+                  if (fibLocked) box.addView(row(String.format(Locale.US, "%-4s%9s", "Lock", "") + "  –  Stop " + f0(sl), true, Color.WHITE))
                   if (tgt > 0) {
-                      val at = tgt - d * c.reach
-                      val to = if (c.atr) (if (d > 0) "level − 1 ATR(4h)" else "level + 1 ATR(4h)")
-                               else f0(tgt - d * 25) + if (k < 1) " (after +1R)" else ""
-                      rows.add(Row(at, f0(at) + " (Fib " + f0(tgt) + ")  →  stop " + to, true))
+                      val stop = if (c.atr) (if (d > 0) "−1 ATR" else "+1 ATR") else f0(tgt - d * 25)
+                      box.addView(row(String.format(Locale.US, "%-4s%,9.0f", "Tgt", tgt) + "  –  Stop " + stop, false, amber))
                   }
-                  rows.sortBy { d * it.at }
-                  box.addView(line("Next locks — price reaches → stop moves to", 11f, Color.GRAY))
-                  for (rw in rows) box.addView(line(rw.txt, 14f, if (rw.fib) amber else Color.WHITE))
                   return wrap(box)
+              }
+
+              private fun row(t: String, on: Boolean, color: Int) = TextView(this).apply {
+                  text = t; textSize = 15f; typeface = Typeface.MONOSPACE
+                  setTextColor(if (on) Color.BLACK else color)
+                  if (on) { setTypeface(Typeface.MONOSPACE, Typeface.BOLD); background = GradientDrawable().apply { setColor(0xFF22C55E.toInt()); cornerRadius = px(4).toFloat() } }
+                  setPadding(px(4), px(2), px(4), px(2))
               }
 
               private fun wrap(v: LinearLayout): LinearLayout = LinearLayout(this).apply {
