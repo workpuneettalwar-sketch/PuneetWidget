@@ -96,6 +96,9 @@ jobs:
                   <activity android:name=".TradeActivity" android:exported="false" android:excludeFromRecents="true"
                       android:taskAffinity="" android:label="Trade"
                       android:theme="@android:style/Theme.DeviceDefault.Dialog"/>
+                  <activity android:name=".LevelsActivity" android:exported="false" android:excludeFromRecents="true"
+                      android:taskAffinity="" android:label="Levels"
+                      android:theme="@android:style/Theme.DeviceDefault.Dialog"/>
                   <receiver android:name=".ReminderReceiver" android:exported="false"/>
                   <activity android:name=".ManualActivity" android:exported="false" android:excludeFromRecents="true"
                       android:taskAffinity="" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
@@ -811,8 +814,8 @@ jobs:
               const val ACTION_CYCLE = "com.btcwidget.CYCLE"
               const val ACTION_LOCK = "com.btcwidget.LOCK"
               /** true when the Lock box is ticked = the 4 trade buttons are allowed to send. */
-              /** Trade buttons work only for 10 seconds after Lock is ticked in the TRADE panel, then it locks itself again. */
-              const val UNLOCK_MS = 10000L
+              /** Trade buttons work only for 20 seconds after Lock is ticked in the TRADE panel, then it locks itself again. */
+              const val UNLOCK_MS = 20000L
               fun armed(c: Context) = sp(c).getBoolean("armed", false) && System.currentTimeMillis() - sp(c).getLong("armedAt", 0L) in 0..UNLOCK_MS
               fun armedLeft(c: Context): Long = if (!sp(c).getBoolean("armed", false)) 0L
                   else (UNLOCK_MS - (System.currentTimeMillis() - sp(c).getLong("armedAt", 0L))).coerceAtLeast(0L)
@@ -1253,6 +1256,8 @@ jobs:
                       Intent(this, TriggerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE))
                   rv.setOnClickPendingIntent(R.id.chartbtn, PendingIntent.getActivity(this, 5,
                       Intent(this, ChartLaunch::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE))
+                  rv.setOnClickPendingIntent(R.id.lvlbtn, PendingIntent.getActivity(this, 9,
+                      Intent(this, LevelsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE))
                   rv.setOnClickPendingIntent(R.id.tradebtn, PendingIntent.getActivity(this, 8,
                       Intent(this, TradeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE))
                   rv.setOnClickPendingIntent(R.id.stratbtn, PendingIntent.getActivity(this, 6,
@@ -2848,6 +2853,183 @@ jobs:
           END_OF_FILE_X
 
           mkdir -p 'app/src/main/java/com/btcwidget'
+          cat > 'app/src/main/java/com/btcwidget/LevelsActivity.kt' <<'END_OF_FILE_X'
+          package com.btcwidget
+
+          import android.app.Activity
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Gravity
+          import android.view.ViewGroup
+          import android.webkit.CookieManager
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.Locale
+          import kotlin.math.abs
+          import kotlin.math.floor
+
+          /** LEVELS button: live BTC on top, then each strategy's entry, stop (points locked) and the next locks,
+           *  read from Tradetron's Runtime Data (/api/deployments/<SID>/runtime) with the widget's Tradetron login. */
+          class LevelsActivity : Activity() {
+              /** dir 1 long / -1 short; ex = best price var; base = previous candle var; minLR; reach = Fib reached within; atr = 4H Fib lock (level -/+ 1 ATR) */
+              private data class Cfg(val name: String, val sid: Long, val dir: Int, val ex: String, val base: String,
+                                     val minLR: Double, val reach: Double, val atr: Boolean)
+              private val cfgs = listOf(
+                  Cfg("Long", 999887758L, 1, "hw", "pl", 150.0, 25.0, false),
+                  Cfg("Short", 999887746L, -1, "lw", "ph", 150.0, 25.0, false),
+                  Cfg("Long 4H", 999958950L, 1, "hw", "pl", 500.0, 100.0, true),
+                  Cfg("Short 4H", 1000137526L, -1, "lw", "ph", 500.0, 100.0, true))
+
+              private val h = Handler(Looper.getMainLooper())
+              private lateinit var btcTv: TextView
+              private lateinit var body: LinearLayout
+              private val vars = HashMap<String, Map<String, Double>>()
+              private val errs = HashMap<String, String>()
+              @Volatile private var running = false
+              private var lastRead = 0L
+
+              private fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun f0(x: Double) = String.format(Locale.US, "%,.0f", x)
+              private fun sg(x: Double) = (if (x >= 0) "+" else "−") + f0(abs(x))
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  title = "LEVELS"
+                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(14), px(4), px(14), px(14)) }
+                  btcTv = TextView(this).apply { textSize = 22f; setTypeface(null, Typeface.BOLD); setPadding(0, 0, 0, px(6)) }
+                  root.addView(btcTv)
+                  body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  root.addView(body)
+                  root.addView(TextView(this).apply {
+                      text = "Live from Tradetron every 3 s · R = lock R"; textSize = 11f; setTextColor(Color.GRAY); setPadding(0, px(6), 0, 0)
+                  })
+                  setContentView(android.widget.ScrollView(this).apply { addView(root) })
+                  window.setLayout((resources.displayMetrics.widthPixels * 0.94).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+              }
+
+              /** Reads all 4 strategies' runtime values in the background (needs the Tradetron login the TT lines use). */
+              private fun readAll() {
+                  if (running) return
+                  running = true
+                  Thread {
+                      val cookie = try { CookieManager.getInstance().getCookie("https://tradetron.tech") ?: "" } catch (_: Exception) { "" }
+                      for (c in cfgs) {
+                          try {
+                              val con = URL("https://tradetron.tech/api/deployments/${c.sid}/runtime").openConnection() as HttpURLConnection
+                              con.connectTimeout = 8000; con.readTimeout = 10000; con.instanceFollowRedirects = false
+                              con.setRequestProperty("Accept", "application/json")
+                              con.setRequestProperty("X-Requested-With", "XMLHttpRequest")
+                              if (cookie.isNotEmpty()) con.setRequestProperty("Cookie", cookie)
+                              val code = con.responseCode
+                              val txt = (if (code in 200..299) con.inputStream else con.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                              val j = try { JSONObject(txt) } catch (_: Exception) { null }
+                              if (j == null || !j.optBoolean("success")) {
+                                  h.post { errs[c.name] = if (code == 401 || code == 302 || code == 419 || j == null) "log in to Tradetron (TT settings)" else "read failed ($code)" }
+                                  continue
+                              }
+                              val d = j.getJSONObject("data")
+                              val cur = d.optInt("current_counter", d.optInt("counter", 0))
+                              val rows = d.optJSONArray("rows")
+                              val m = HashMap<String, Double>()
+                              if (rows != null) for (i in 0 until rows.length()) {
+                                  val r = rows.getJSONObject(i)
+                                  if (cur == 0 || r.optInt("run_counter") == cur) m[r.optString("name")] = r.optString("value").toDoubleOrNull() ?: 0.0
+                              }
+                              h.post { vars[c.name] = m; errs.remove(c.name) }
+                          } catch (e: Exception) {
+                              h.post { errs[c.name] = "no connection" }
+                          }
+                      }
+                      h.post { running = false; draw() }
+                  }.start()
+              }
+
+              private fun draw() {
+                  val ltp = Trigs.lastPrice
+                  body.removeAllViews()
+                  for (c in cfgs) body.addView(card(c, vars[c.name], errs[c.name], ltp))
+              }
+
+              private fun card(c: Cfg, v: Map<String, Double>?, err: String?, ltp: Double): LinearLayout {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL; setPadding(px(10), px(8), px(10), px(8))
+                      background = GradientDrawable().apply { setStroke(px(1), 0xFF3A3F47.toInt()); cornerRadius = px(8).toFloat() }
+                  }
+                  fun line(t: String, size: Float = 14f, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+                      text = t; textSize = size; setTextColor(color); if (bold) setTypeface(null, Typeface.BOLD)
+                  }
+                  val green = 0xFF22C55E.toInt(); val red = 0xFFEF4444.toInt(); val amber = 0xFFFBBF24.toInt()
+                  val head = line(c.name, 16f, Color.WHITE, true)
+                  box.addView(head)
+                  val ent = v?.get("ent") ?: 0.0
+                  if (err != null && v == null) { box.addView(line(err, 13f, red)); return wrap(box) }
+                  if (v == null) { box.addView(line("reading…", 13f, Color.GRAY)); return wrap(box) }
+                  if (ent <= 0) { head.text = c.name + "   · no open trade"; head.setTextColor(Color.GRAY); return wrap(box) }
+
+                  val d = c.dir
+                  val sl0 = v["sl0"] ?: 0.0
+                  val sl = (v["sl"] ?: 0.0).let { if (it > 0) it else sl0 }
+                  var ex = v[c.ex] ?: 0.0; if (ex <= 0) ex = ent
+                  val base = v[c.base] ?: 0.0
+                  val tgt = v["tgt"] ?: 0.0
+                  val r = d * (ent - sl0)
+                  var lr = if (base > 0) d * (ent - base) else 0.0
+                  if (lr < c.minLR) lr = c.minLR
+                  if (r > 0 && lr > r) lr = r
+                  val k = if (lr > 0) maxOf(0, floor(d * (ex - ent) / lr).toInt()) else 0
+                  val locked = d * (sl - ent)
+                  head.text = c.name + "   " + (if (d > 0) "LONG" else "SHORT") + " · lock R " + f0(lr)
+
+                  box.addView(line("Entry " + f0(ent) + "    Stop " + f0(sl) + " (" + sg(locked) + ")", 15f,
+                      if (locked > 0) green else if (locked < 0) red else Color.WHITE, true))
+                  val nowTxt = if (ltp > 0) "    Now " + sg(d * (ltp - ent)) + " · " + f0(d * (ltp - sl)) + " to stop" else ""
+                  box.addView(line((if (d > 0) "High " else "Low ") + f0(ex) + " (" + sg(d * (ex - ent)) + ")" + nowTxt, 13f, Color.LTGRAY))
+
+                  data class Row(val at: Double, val txt: String, val fib: Boolean)
+                  val rows = ArrayList<Row>()
+                  for (i in k + 1..k + 3) {
+                      val to = if (i == 1) ent else ent + d * (i - 1) * lr
+                      rows.add(Row(ent + d * i * lr, f0(ent + d * i * lr) + " (+${i}R)  →  stop " + f0(to), false))
+                  }
+                  if (tgt > 0) {
+                      val at = tgt - d * c.reach
+                      val to = if (c.atr) (if (d > 0) "level − 1 ATR(4h)" else "level + 1 ATR(4h)")
+                               else f0(tgt - d * 25) + if (k < 1) " (after +1R)" else ""
+                      rows.add(Row(at, f0(at) + " (Fib " + f0(tgt) + ")  →  stop " + to, true))
+                  }
+                  rows.sortBy { d * it.at }
+                  box.addView(line("Next locks — price reaches → stop moves to", 11f, Color.GRAY))
+                  for (rw in rows) box.addView(line(rw.txt, 14f, if (rw.fib) amber else Color.WHITE))
+                  return wrap(box)
+              }
+
+              private fun wrap(v: LinearLayout): LinearLayout = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL; setPadding(0, px(4), 0, px(4)); addView(v)
+              }
+
+              private val tick = object : Runnable {
+                  override fun run() {
+                      val p = Trigs.lastPrice
+                      btcTv.text = if (p > 0) String.format(Locale.US, "BTC %,.1f", p) else "BTC —"
+                      val now = System.currentTimeMillis()
+                      if (now - lastRead >= 3000) { lastRead = now; readAll() }
+                      h.postDelayed(this, 500)
+                  }
+              }
+
+              override fun onResume() { super.onResume(); draw(); h.post(tick) }
+              override fun onPause() { h.removeCallbacks(tick); super.onPause() }
+          }
+          END_OF_FILE_X
+
+          mkdir -p 'app/src/main/java/com/btcwidget'
           cat > 'app/src/main/java/com/btcwidget/TradeActivity.kt' <<'END_OF_FILE_X'
           package com.btcwidget
 
@@ -2910,7 +3092,7 @@ jobs:
                   window.setLayout((resources.displayMetrics.widthPixels * 0.94).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
               }
 
-              /** Ticked = buttons work, for 5 seconds; then it locks itself again. */
+              /** Ticked = buttons work, for 20 seconds; then it locks itself again. */
               private fun showLock() {
                   val left = Prefs.armedLeft(this)
                   val on = Prefs.armed(this)
@@ -3004,7 +3186,7 @@ jobs:
                   android:orientation="vertical" android:padding="8dp">
                   <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
                       android:orientation="horizontal">
-                      <!-- left: CHART, TT, TRIG, TRADE, INDICES; spread evenly down to the app icons -->
+                      <!-- left: CHART, TT, LEVELS, TRIG, TRADE, INDICES; spread evenly down to the app icons -->
                       <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
                           android:orientation="vertical" android:layout_marginEnd="10dp">
                           <FrameLayout android:layout_width="wrap_content" android:layout_height="0dp" android:layout_weight="1">
@@ -3017,6 +3199,12 @@ jobs:
                               <TextView android:id="@+id/stratbtn" android:layout_width="80dp" android:layout_height="wrap_content" android:layout_gravity="center_vertical"
                                   android:gravity="center" android:paddingTop="5dp" android:paddingBottom="5dp" android:background="@drawable/purple_btn"
                                   android:text="TT" android:textColor="#FFFFFF" android:textSize="11sp" android:textStyle="bold"
+                                  android:singleLine="true"/>
+                          </FrameLayout>
+                          <FrameLayout android:layout_width="wrap_content" android:layout_height="0dp" android:layout_weight="1">
+                              <TextView android:id="@+id/lvlbtn" android:layout_width="80dp" android:layout_height="wrap_content" android:layout_gravity="center_vertical"
+                                  android:gravity="center" android:paddingTop="5dp" android:paddingBottom="5dp" android:background="@drawable/purple_btn"
+                                  android:text="LEVELS" android:textColor="#FFFFFF" android:textSize="11sp" android:textStyle="bold"
                                   android:singleLine="true"/>
                           </FrameLayout>
                           <FrameLayout android:layout_width="wrap_content" android:layout_height="0dp" android:layout_weight="1">
