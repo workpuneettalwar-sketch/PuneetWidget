@@ -2878,14 +2878,14 @@ jobs:
           /** LEVELS button: live BTC on top, then each strategy's entry, stop (points locked) and the next locks,
            *  read from Tradetron's Runtime Data (/api/deployments/<SID>/runtime) with the widget's Tradetron login. */
           class LevelsActivity : Activity() {
-              /** dir 1 long / -1 short; ex = best price var; base = previous candle var; minLR; reach = Fib reached within; atr = 4H Fib lock (level -/+ 1 ATR) */
+              /** dir 1 long / -1 short; ex = best price var; base = previous candle var; minLR / maxLR = lock R limits; reach = Fib reached within; atr = 4H Fib lock (level -/+ 1 ATR) */
               private data class Cfg(val name: String, val sid: Long, val dir: Int, val ex: String, val base: String,
-                                     val minLR: Double, val reach: Double, val atr: Boolean)
+                                     val minLR: Double, val maxLR: Double, val reach: Double, val atr: Boolean)
               private val cfgs = listOf(
-                  Cfg("Long", 999887758L, 1, "hw", "pl", 150.0, 25.0, false),
-                  Cfg("Short", 999887746L, -1, "lw", "ph", 150.0, 25.0, false),
-                  Cfg("Long 4H", 999958950L, 1, "hw", "pl", 500.0, 100.0, true),
-                  Cfg("Short 4H", 1000137526L, -1, "lw", "ph", 500.0, 100.0, true))
+                  Cfg("Long", 999887758L, 1, "hw", "pl", 150.0, 300.0, 25.0, false),
+                  Cfg("Short", 999887746L, -1, "lw", "ph", 150.0, 300.0, 25.0, false),
+                  Cfg("Long 4H", 999958950L, 1, "hw", "pl", 500.0, Double.MAX_VALUE, 100.0, true),
+                  Cfg("Short 4H", 1000137526L, -1, "lw", "ph", 500.0, Double.MAX_VALUE, 100.0, true))
 
               private val h = Handler(Looper.getMainLooper())
               private lateinit var btcTv: TextView
@@ -2982,6 +2982,7 @@ jobs:
                   val r = d * (ent - sl0)
                   var lr = if (base > 0) d * (ent - base) else 0.0
                   if (lr < c.minLR) lr = c.minLR
+                  if (lr > c.maxLR) lr = c.maxLR
                   if (r > 0 && lr > r) lr = r
                   val k = if (lr > 0) maxOf(0, floor(d * (ex - ent) / lr).toInt()) else 0
                   head.text = c.name + " · lock R " + f0(lr)
