@@ -761,8 +761,7 @@ jobs:
 
           /** Behind the 16 manual buttons: sends the saved Tradetron API link for that button (after an optional confirm). */
           class ManualActivity : Activity() {
-              private val names = mapOf("le" to "LONG ENTER", "lx" to "LONG EXIT", "se" to "SHORT ENTER", "sx" to "SHORT EXIT",
-                  "l4e" to "LONG 4H ENTER", "l4x" to "LONG 4H EXIT", "s4e" to "SHORT 4H ENTER", "s4x" to "SHORT 4H EXIT")
+              private val names = mapOf("le" to "LONG ENTER", "lx" to "LONG EXIT", "se" to "SHORT ENTER", "sx" to "SHORT EXIT")
 
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
@@ -842,11 +841,7 @@ jobs:
                   "link_le" to "https://api.tradetron.tech/api?auth-token=2cea339e-aac2-4f2c-ab48-75b27984f288&key=go&value=1",
                   "link_lx" to "https://api.tradetron.tech/api?auth-token=2cea339e-aac2-4f2c-ab48-75b27984f288&key=kill&value=1",
                   "link_se" to "https://api.tradetron.tech/api?auth-token=4f218521-56ae-419b-b306-65f4adb8f5ad&key=go&value=1",
-                  "link_sx" to "https://api.tradetron.tech/api?auth-token=4f218521-56ae-419b-b306-65f4adb8f5ad&key=kill&value=1",
-                  "link_l4e" to "https://api.tradetron.tech/api?auth-token=cf2fada4b7a825d7463fe5a44aba5613&key=go&value=1",
-                  "link_l4x" to "https://api.tradetron.tech/api?auth-token=cf2fada4b7a825d7463fe5a44aba5613&key=kill&value=1",
-                  "link_s4e" to "https://api.tradetron.tech/api?auth-token=c3599e137885394a60aa99282fc77ddc&key=go&value=1",
-                  "link_s4x" to "https://api.tradetron.tech/api?auth-token=c3599e137885394a60aa99282fc77ddc&key=kill&value=1"
+                  "link_sx" to "https://api.tradetron.tech/api?auth-token=4f218521-56ae-419b-b306-65f4adb8f5ad&key=kill&value=1"
               )
               val RETIRED = listOf("01953881d3d426d23d1b4843ea8d316d", "bcf6f8e7bb2254800625ca462ad08964",
                   "670b61c932eecb31c65c169a63ee0690", "c2548a05442113838f3925d73a912913")
@@ -1005,11 +1000,11 @@ jobs:
                       setOnClickListener {
                           val cm = getSystemService(android.content.ClipboardManager::class.java)
                           val txt = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@SettingsActivity)?.toString().orEmpty()
-                          val names = linkedMapOf("Long 4H" to "l4", "Short 4H" to "s4", "Long" to "l", "Short" to "s")
+                          val names = linkedMapOf("Long" to "l", "Short" to "s")
                           var n = 0
                           val ed = sp.edit()
                           for (line in txt.lines()) {
-                              val m = Regex("""^\s*(Long 4H|Short 4H|Long|Short)\s+(Enter|Exit)\s*[:=]\s*(https?://\S+)""", RegexOption.IGNORE_CASE).find(line) ?: continue
+                              val m = Regex("""^\s*(Long|Short)\s+(Enter|Exit)\s*[:=]\s*(https?://\S+)""", RegexOption.IGNORE_CASE).find(line) ?: continue
                               val base = names.entries.first { it.key.equals(m.groupValues[1], true) }.value
                               ed.putString("link_" + base + (if (m.groupValues[2].equals("Enter", true)) "e" else "x"), m.groupValues[3].trim()); n++
                           }
@@ -1022,10 +1017,6 @@ jobs:
                   field("link_lx", "Long Exit")
                   field("link_se", "Short Enter")
                   field("link_sx", "Short Exit")
-                  field("link_l4e", "Long 4H Enter")
-                  field("link_l4x", "Long 4H Exit")
-                  field("link_s4e", "Short 4H Enter")
-                  field("link_s4x", "Short 4H Exit")
                   root.addView(CheckBox(this).apply {
                       text = "Ask \"Are you sure?\" before sending"
                       isChecked = sp.getBoolean("mconfirm", true)
@@ -2552,9 +2543,9 @@ jobs:
           /** Placed price triggers and reminders, kept on the phone (pref "trigs"). */
           object Trigs {
               /** Strategy name -> settings key of its Enter link (the px link is made from it). */
-              val STRATS = listOf("Long" to "le", "Short" to "se", "Long 4H" to "l4e", "Short 4H" to "s4e")
+              val STRATS = listOf("Long" to "le", "Short" to "se")
               /** Name of each strategy in Tradetron (to spot when it enters). */
-              val TT_NAME = mapOf("Long" to "Long", "Short" to "Short", "Long 4H" to "Long_4H", "Short 4H" to "Short_4H")
+              val TT_NAME = mapOf("Long" to "Long", "Short" to "Short")
 
               fun load(c: Context): JSONArray = try { JSONArray(Prefs.str(c, "trigs").ifEmpty { "[]" }) } catch (_: Exception) { JSONArray() }
               fun save(c: Context, a: JSONArray) { Prefs.sp(c).edit().putString("trigs", a.toString()).apply() }
@@ -2787,7 +2778,7 @@ jobs:
                           if (o.optString("t") == "xp") setTextColor(0xFFC62828.toInt()) else if (o.optString("t") == "px") setTextColor(0xFF1E8E3E.toInt()) },
                           LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                       r.addView(Button(this).apply { text = "✕"; setOnClickListener {
-                          if (o.optString("t") == "px" || o.optString("t") == "xp") cancelTrigger(Trigs.STRATS.indexOfFirst { it.first == o.optString("s") }, true, o.optString("t"))
+                          if (o.optString("t") == "px" || o.optString("t") == "xp") cancelTrigger(Trigs.STRATS.indexOfFirst { it.first == o.optString("s") }, true, o.optString("t"), o.optString("s"))
                           else if (o.optString("t") == "al") { val st = o.optLong("set"); remove { it.optString("t") == "al" && it.optLong("set") == st }; refresh() }
                           else { Trigs.unschedule(this@TriggerActivity, o.optInt("id")); remove { it.optString("t") == "rem" && it.optInt("id") == o.optInt("id") }; refresh() }
                       } })
@@ -2838,8 +2829,9 @@ jobs:
                   else go()
               }
 
-              private fun cancelTrigger(idx: Int, ask: Boolean, kind: String = "px") {
-                  if (idx < 0) return
+              private fun cancelTrigger(idx: Int, ask: Boolean, kind: String = "px", stale: String = "") {
+                  // a trigger left from a removed strategy (e.g. Long 4H / Short 4H): just drop it from the list
+                  if (idx < 0) { if (stale.isNotEmpty()) { remove { it.optString("t") == kind && it.optString("s") == stale }; refresh() }; return }
                   val name = Trigs.STRATS[idx].first
                   val ex = kind == "xp"
                   val link = Trigs.pxLink(this, Trigs.STRATS[idx].second, "0", if (ex) "xpx" else "px") ?: run { toast("Add the $name Enter link in widget settings first"); return }
@@ -2884,9 +2876,7 @@ jobs:
               private data class Cfg(val name: String, val sid: Long)
               private val cfgs = listOf(
                   Cfg("Long", 999887758L),
-                  Cfg("Short", 999887746L),
-                  Cfg("Long 4H", 999958950L),
-                  Cfg("Short 4H", 1000137526L))
+                  Cfg("Short", 999887746L))
 
               private val h = Handler(Looper.getMainLooper())
               private lateinit var btcTv: TextView
@@ -3053,15 +3043,14 @@ jobs:
           import android.widget.TextView
           import android.widget.Toast
 
-          /** TRADE button: Lock on top, then Long / Short / Long 4H / Short 4H with their Tradetron status and Enter / Exit. */
+          /** TRADE button: Lock on top, then Long / Short with their Tradetron status and Enter / Exit. */
           class TradeActivity : Activity() {
               private val h = Handler(Looper.getMainLooper())
               private lateinit var lock: TextView
               private val statusViews = ArrayList<Pair<String, TextView>>()
               /** name shown, Tradetron strategy name (for the status), Enter key, Exit key */
               private data class Strat(val name: String, val tt: String, val e: String, val x: String)
-              private val rows = listOf<Strat>(Strat("Long", "Long", "le", "lx"), Strat("Short", "Short", "se", "sx"),
-                  Strat("Long 4H", "Long_4H", "l4e", "l4x"), Strat("Short 4H", "Short_4H", "s4e", "s4x"))
+              private val rows = listOf<Strat>(Strat("Long", "Long", "le", "lx"), Strat("Short", "Short", "se", "sx"))
 
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
