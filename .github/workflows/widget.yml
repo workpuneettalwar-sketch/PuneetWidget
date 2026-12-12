@@ -761,15 +761,19 @@ jobs:
 
           /** Behind the 16 manual buttons: sends the saved Tradetron API link for that button (after an optional confirm). */
           class ManualActivity : Activity() {
-              private val names = mapOf("le" to "LONG ENTER", "lx" to "LONG EXIT", "se" to "SHORT ENTER", "sx" to "SHORT EXIT")
+              private val names = mapOf("le" to "LONG ENTER", "lx" to "LONG EXIT", "se" to "SHORT ENTER", "sx" to "SHORT EXIT",
+                  "l4e" to "LONG 4H ENTER", "l4x" to "LONG 4H EXIT", "s4e" to "SHORT 4H ENTER", "s4x" to "SHORT 4H EXIT")
 
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
                   val k = intent.getStringExtra("k") ?: run { finish(); return }
                   // Lock box not ticked: the button stays dead
                   if (!Prefs.armed(this)) { finish(); return }
-                  val name = names[k] ?: k
-                  val link = Prefs.str(this, "link_$k")
+                  // ENTER with more than 1 lot: send ln=<lots> (the strategy places that many lots); 1 lot = the plain go=1 link
+                  val n = intent.getIntExtra("n", 1).coerceIn(1, 50)
+                  val enter = k.endsWith("e")
+                  val name = (names[k] ?: k) + (if (enter) "  ×$n" else "")
+                  val link = if (enter && n > 1) (Prefs.keyLink(this, k, "ln", n.toString()) ?: "") else Prefs.str(this, "link_$k")
                   if (link.isEmpty()) {
                       Toast.makeText(applicationContext, "Add the $name link in widget settings", Toast.LENGTH_LONG).show()
                       startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -841,8 +845,23 @@ jobs:
                   "link_le" to "https://api.tradetron.tech/api?auth-token=2cea339e-aac2-4f2c-ab48-75b27984f288&key=go&value=1",
                   "link_lx" to "https://api.tradetron.tech/api?auth-token=2cea339e-aac2-4f2c-ab48-75b27984f288&key=kill&value=1",
                   "link_se" to "https://api.tradetron.tech/api?auth-token=4f218521-56ae-419b-b306-65f4adb8f5ad&key=go&value=1",
-                  "link_sx" to "https://api.tradetron.tech/api?auth-token=4f218521-56ae-419b-b306-65f4adb8f5ad&key=kill&value=1"
+                  "link_sx" to "https://api.tradetron.tech/api?auth-token=4f218521-56ae-419b-b306-65f4adb8f5ad&key=kill&value=1",
+                  "link_l4e" to "https://api.tradetron.tech/api?auth-token=cf2fada4b7a825d7463fe5a44aba5613&key=go&value=1",
+                  "link_l4x" to "https://api.tradetron.tech/api?auth-token=cf2fada4b7a825d7463fe5a44aba5613&key=kill&value=1",
+                  "link_s4e" to "https://api.tradetron.tech/api?auth-token=c3599e137885394a60aa99282fc77ddc&key=go&value=1",
+                  "link_s4x" to "https://api.tradetron.tech/api?auth-token=c3599e137885394a60aa99282fc77ddc&key=kill&value=1"
               )
+              /** Lots per ENTER / entry trigger, typed in the TRADE or TRIG panel; the last number stays until changed. */
+              fun lots(c: Context, ek: String): Int = sp(c).getInt("lots_$ek", 1).coerceIn(1, 50)
+              fun setLots(c: Context, ek: String, n: Int) { sp(c).edit().putInt("lots_$ek", n.coerceIn(1, 50)).apply() }
+              /** Enter link "...&key=go&value=1" -> same link with another runtime key and value (ln = lots, pn = trigger lots, px, xpx). */
+              fun keyLink(c: Context, enterKey: String, key: String, value: String): String? {
+                  val go = str(c, "link_$enterKey").trim()
+                  if (!go.contains("key=go")) return null
+                  val base = go.replace(Regex("[?&]key=go(&value=[^&]*)?"), "")
+                  val sep = if (base.contains("?")) "&" else "?"
+                  return (if (base.contains("://")) base else "https://$base") + sep + "key=" + key + "&value=" + value
+              }
               val RETIRED = listOf("01953881d3d426d23d1b4843ea8d316d", "bcf6f8e7bb2254800625ca462ad08964",
                   "670b61c932eecb31c65c169a63ee0690", "c2548a05442113838f3925d73a912913")
               fun str(c: Context, k: String): String {
@@ -1000,13 +1019,12 @@ jobs:
                       setOnClickListener {
                           val cm = getSystemService(android.content.ClipboardManager::class.java)
                           val txt = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@SettingsActivity)?.toString().orEmpty()
-                          val names = linkedMapOf("Long" to "l", "Short" to "s")
                           var n = 0
                           val ed = sp.edit()
                           for (line in txt.lines()) {
-                              val m = Regex("""^\s*(Long|Short)\s+(Enter|Exit)\s*[:=]\s*(https?://\S+)""", RegexOption.IGNORE_CASE).find(line) ?: continue
-                              val base = names.entries.first { it.key.equals(m.groupValues[1], true) }.value
-                              ed.putString("link_" + base + (if (m.groupValues[2].equals("Enter", true)) "e" else "x"), m.groupValues[3].trim()); n++
+                              val m = Regex("""^\s*(Long|Short)[\s_]*(4\s*H)?\s+(Enter|Exit)\s*[:=]\s*(https?://\S+)""", RegexOption.IGNORE_CASE).find(line) ?: continue
+                              val base = (if (m.groupValues[1].equals("Long", true)) "l" else "s") + (if (m.groupValues[2].isNotEmpty()) "4" else "")
+                              ed.putString("link_" + base + (if (m.groupValues[3].equals("Enter", true)) "e" else "x"), m.groupValues[4].trim()); n++
                           }
                           ed.apply()
                           Toast.makeText(this@SettingsActivity, if (n == 0) "No links found in the copied text" else "$n links saved", Toast.LENGTH_LONG).show()
@@ -1017,6 +1035,10 @@ jobs:
                   field("link_lx", "Long Exit")
                   field("link_se", "Short Enter")
                   field("link_sx", "Short Exit")
+                  field("link_l4e", "Long 4H Enter")
+                  field("link_l4x", "Long 4H Exit")
+                  field("link_s4e", "Short 4H Enter")
+                  field("link_s4x", "Short 4H Exit")
                   root.addView(CheckBox(this).apply {
                       text = "Ask \"Are you sure?\" before sending"
                       isChecked = sp.getBoolean("mconfirm", true)
@@ -1305,6 +1327,16 @@ jobs:
 
               private fun update(rv: RemoteViews) = AppWidgetManager.getInstance(this).partiallyUpdateAppWidget(ids(), rv)
 
+              /** Previous close of BTC (Delta's 24h reference) and Nifty, refreshed by extraTick; 0 = not known yet. */
+              @Volatile private var btcPrev = 0.0
+              /** "BTC 90,123.5 (+1,234)" - same style as the Index Widget. */
+              private fun withChg(label: String, v: Double, prev: Double, fmt: String): String {
+                  val base = label + " " + String.format(Locale.US, fmt, v)
+                  if (prev <= 0) return base
+                  val d = v - prev
+                  return base + " (" + String.format(Locale.US, if (Math.abs(d) >= 100) "%+,.0f" else "%+,.1f", d) + ")"
+              }
+
               /** BTC price + PnL + positions. Repeats as fast as Delta answers. */
               private fun fastTick() {
                   val key = Prefs.str(this, "key"); val sec = Prefs.str(this, "secret")
@@ -1315,7 +1347,7 @@ jobs:
                   val rv = RemoteViews(packageName, R.layout.widget)
                   val L = Locale.US
                   rv.setInt(R.id.bg, "setImageAlpha", Prefs.alpha(this))
-                  rv.setTextViewText(R.id.price, if (price == null) "BTC --" else String.format(L, "BTC %,.1f", price))
+                  rv.setTextViewText(R.id.price, if (price == null) "BTC --" else withChg("BTC", price.toDouble(), btcPrev, "%,.1f"))
                   showPnl(rv, R.id.pnl, R.id.pos, pnl, Delta.pnlErr)
                   update(rv)
                   if (price != null && price > 0) try { Trigs.checkAlerts(this, price.toDouble()) } catch (_: Exception) {}
@@ -1344,12 +1376,22 @@ jobs:
 
               /** Nifty next to BTC; Gold, Silver and Gift are polled too so their own previous-day record stays current. */
               private fun extraTick() {
-                  val specs = listOf("NIFTY", "GOLD", "SILVER", "GIFT")
-                  val x = specs.map { sp -> async { Delta.priceFor(sp) } }
+                  val specs = listOf("NIFTY", "GOLD", "SILVER", "GIFT", "BTC")
+                  // price and previous close together, worked out the same way as the INDICES pop-up
+                  val x = specs.map { sp -> async {
+                      val v = Delta.priceFor(sp)
+                      val ref = Prefs.refPrev(this, sp, v)
+                      val pv = when (sp) {
+                          "NIFTY" -> Delta.prevMap[sp] ?: Delta.prevFor(sp) ?: ref
+                          "BTC" -> Delta.prevMap[sp] ?: ref
+                          else -> ref
+                      }
+                      Pair(v, pv ?: 0.0)
+                  } }
                   val vals = x.map { it.res() }
-                  specs.zip(vals).forEach { (sp, v) -> if (v != null) Prefs.refPrev(this, sp, v) }
+                  vals[4]?.let { if (it.second > 0) btcPrev = it.second }
                   val rv = RemoteViews(packageName, R.layout.widget)
-                  rv.setTextViewText(R.id.nifty, vals[0]?.let { String.format(Locale.US, "Nifty %,.0f", it) } ?: "Nifty --")
+                  rv.setTextViewText(R.id.nifty, vals[0]?.let { withChg("Nifty", it.first, it.second, "%,.0f") } ?: "Nifty --")
                   update(rv)
               }
 
@@ -2543,9 +2585,9 @@ jobs:
           /** Placed price triggers and reminders, kept on the phone (pref "trigs"). */
           object Trigs {
               /** Strategy name -> settings key of its Enter link (the px link is made from it). */
-              val STRATS = listOf("Long" to "le", "Short" to "se")
+              val STRATS = listOf("Long" to "le", "Short" to "se", "Long 4H" to "l4e", "Short 4H" to "s4e")
               /** Name of each strategy in Tradetron (to spot when it enters). */
-              val TT_NAME = mapOf("Long" to "Long", "Short" to "Short")
+              val TT_NAME = mapOf("Long" to "Long", "Short" to "Short", "Long 4H" to "Long_4H", "Short 4H" to "Short_4H")
 
               fun load(c: Context): JSONArray = try { JSONArray(Prefs.str(c, "trigs").ifEmpty { "[]" }) } catch (_: Exception) { JSONArray() }
               fun save(c: Context, a: JSONArray) { Prefs.sp(c).edit().putString("trigs", a.toString()).apply() }
@@ -2658,6 +2700,7 @@ jobs:
           class TriggerActivity : Activity() {
               private lateinit var list: LinearLayout
               private lateinit var lockV: TextView
+              private lateinit var lotsEd: EditText
               private val lh = Handler(Looper.getMainLooper())
               private val lockTick = object : Runnable { override fun run() { showLock(); lh.postDelayed(this, 250) } }
               override fun onResume() { super.onResume(); lh.post(lockTick) }
@@ -2690,8 +2733,30 @@ jobs:
                   val strat = Spinner(this)
                   strat.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, Trigs.STRATS.map { it.first })
                   root.addView(strat)
+                  val pr0 = row()
                   val price = EditText(this).apply { hint = "Price"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }
-                  root.addView(price)
+                  pr0.addView(price, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  pr0.addView(TextView(this).apply { text = "Lots"; setTypeface(null, Typeface.BOLD); setPadding(px(8), 0, px(4), 0) })
+                  lotsEd = EditText(this).apply {
+                      setText(Prefs.lots(this@TriggerActivity, Trigs.STRATS[0].second).toString()); inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine()
+                      gravity = Gravity.CENTER; setSelectAllOnFocus(true)
+                      addTextChangedListener(object : android.text.TextWatcher {
+                          override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+                          override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+                          override fun afterTextChanged(e: android.text.Editable?) {
+                              e?.toString()?.trim()?.toIntOrNull()?.let { if (it >= 1) Prefs.setLots(this@TriggerActivity, Trigs.STRATS[strat.selectedItemPosition.coerceAtLeast(0)].second, it) }
+                          }
+                      })
+                  }
+                  pr0.addView(lotsEd, LinearLayout.LayoutParams(px(64), ViewGroup.LayoutParams.WRAP_CONTENT))
+                  // the Lots box shows the chosen strategy's own number (same as its box in TRADE)
+                  strat.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                      override fun onItemSelected(pa: android.widget.AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
+                          lotsEd.setText(Prefs.lots(this@TriggerActivity, Trigs.STRATS[pos].second).toString())
+                      }
+                      override fun onNothingSelected(pa: android.widget.AdapterView<*>?) {}
+                  }
+                  root.addView(pr0)
                   val r1 = row()
                   r1.addView(Button(this).apply { text = "ENTRY"; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
                       background = GradientDrawable().apply { setColor(0xFF1E8E3E.toInt()); cornerRadius = px(6).toFloat() }
@@ -2768,7 +2833,7 @@ jobs:
                       val o = a.optJSONObject(i) ?: continue
                       val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                       val txt = when (o.optString("t")) {
-                          "px" -> "▲ ${o.optString("s")} ENTRY at ${o.optString("p")}  (set ${tf.format(Date(o.optLong("set")))})"
+                          "px" -> "▲ ${o.optString("s")} ENTRY at ${o.optString("p")}" + (if (o.optInt("n", 1) > 1) " ×${o.optInt("n")}" else "") + "  (set ${tf.format(Date(o.optLong("set")))})"
                           "xp" -> "✖ ${o.optString("s")} EXIT at ${o.optString("p")}  (set ${tf.format(Date(o.optLong("set")))})"
                           "al" -> "🔔 BTC ${when (o.optInt("d")) { 1 -> "rises to "; -1 -> "falls to "; else -> "at " }}${o.optString("ps")}" +
                               o.optString("note").let { if (it.isEmpty()) "" else "  $it" }
@@ -2813,17 +2878,29 @@ jobs:
                   val ps = if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
                   val ex = kind == "xp"
                   val link = Trigs.pxLink(this, key, ps, if (ex) "xpx" else "px") ?: run { toast("Add the $name Enter link in widget settings first"); return }
-                  val what = "$name ${if (ex) "EXIT" else "ENTRY"} trigger at $ps"
+                  val n = if (ex) 1 else (lotsEd.text.toString().trim().toIntOrNull() ?: 0)
+                  if (!ex && (n < 1 || n > 50)) { toast("Lots: type 1 to 50"); return }
+                  val what = "$name ${if (ex) "EXIT" else "ENTRY"} trigger at $ps" + (if (!ex) " ×$n" else "")
+                  // entry trigger: lots first (pn), then the price (px)
+                  val pnLink = if (ex) null else Prefs.keyLink(this, key, "pn", n.toString())
                   val go = {
-                      send(link, what) {
-                          remove { it.optString("t") == kind && it.optString("s") == name }   // a new trigger replaces the old one
-                          val a = Trigs.load(this); a.put(JSONObject().put("t", kind).put("s", name).put("p", ps).put("set", System.currentTimeMillis())); Trigs.save(this, a)
-                          refresh()
-                      }
+                      toast("Sending $what…")
+                      Thread {
+                          val r0 = if (pnLink != null) Trigs.get(pnLink) else "OK"
+                          val res = if (r0 == "OK") Trigs.get(link) else r0
+                          runOnUiThread {
+                              toast("$what: " + (if (res == "OK") "sent ✓" else res))
+                              if (res == "OK") {
+                                  remove { it.optString("t") == kind && it.optString("s") == name }   // a new trigger replaces the old one
+                                  val a = Trigs.load(this); a.put(JSONObject().put("t", kind).put("s", name).put("p", ps).put("n", n).put("set", System.currentTimeMillis())); Trigs.save(this, a)
+                                  refresh()
+                              }
+                          }
+                      }.start()
                   }
                   if (Prefs.sp(this).getBoolean("mconfirm", true))
                       AlertDialog.Builder(this).setTitle("Set $what?")
-                          .setMessage(if (ex) "$name will EXIT all lots when BTC touches $ps (Tradetron, 24/7)." else "$name will enter when BTC touches $ps.")
+                          .setMessage(if (ex) "$name will EXIT all lots when BTC touches $ps (Tradetron, 24/7)." else "$name will enter $n lot(s) when BTC touches $ps.")
                           .setPositiveButton("SET") { _, _ -> go() }
                           .setNegativeButton("Cancel", null).show()
                   else go()
@@ -2876,7 +2953,9 @@ jobs:
               private data class Cfg(val name: String, val sid: Long)
               private val cfgs = listOf(
                   Cfg("Long", 999887758L),
-                  Cfg("Short", 999887746L))
+                  Cfg("Short", 999887746L),
+                  Cfg("Long 4H", 1000242594L),
+                  Cfg("Short 4H", 1000242598L))
 
               private val h = Handler(Looper.getMainLooper())
               private lateinit var btcTv: TextView
@@ -2979,6 +3058,10 @@ jobs:
                   val k = maxOf(0, floor(d * (ex - ent) / lr).toInt())
                   head.text = c.name + " · lock R " + f0(lr)
                   box.addView(line("Entry   " + f0(ent), 16f, Color.WHITE, true))
+                  // best price reached since entry (highest for a long, lowest for a short) and how far that is from entry
+                  val best = d * (ex - ent)
+                  box.addView(line((if (d > 0) "Highest " else "Lowest  ") + f0(ex) + "   (" + sg(best) + " pts)", 15f,
+                      if (best > 0) 0xFF22C55E.toInt() else Color.GRAY, true))
 
                   // ladder rows: SL, then R1, R2 ... (kept after they are reached); the row the trade is on now is highlighted
                   data class Row(val lbl: String, val at: Double, val stop: String)
@@ -3050,7 +3133,9 @@ jobs:
               private val statusViews = ArrayList<Pair<String, TextView>>()
               /** name shown, Tradetron strategy name (for the status), Enter key, Exit key */
               private data class Strat(val name: String, val tt: String, val e: String, val x: String)
-              private val rows = listOf<Strat>(Strat("Long", "Long", "le", "lx"), Strat("Short", "Short", "se", "sx"))
+              private val rows = listOf<Strat>(Strat("Long", "Long", "le", "lx"), Strat("Short", "Short", "se", "sx"),
+                  Strat("Long 4H", "Long_4H", "l4e", "l4x"), Strat("Short 4H", "Short_4H", "s4e", "s4x"))
+              private val lotsEds = HashMap<String, android.widget.EditText>()
 
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
@@ -3074,13 +3159,28 @@ jobs:
                       val st = TextView(this).apply { textSize = 12f; setTextColor(Color.GRAY) }
                       col.addView(st); statusViews.add(tt to st)
                       r.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                      // this strategy's own Lots box: keeps its last number
+                      val le = android.widget.EditText(this).apply {
+                          setText(Prefs.lots(this@TradeActivity, ek).toString()); textSize = 16f; setTypeface(null, Typeface.BOLD)
+                          inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(); gravity = Gravity.CENTER
+                          setSelectAllOnFocus(true); hint = "lots"
+                          addTextChangedListener(object : android.text.TextWatcher {
+                              override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+                              override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+                              override fun afterTextChanged(e: android.text.Editable?) {
+                                  e?.toString()?.trim()?.toIntOrNull()?.let { if (it >= 1) Prefs.setLots(this@TradeActivity, ek, it) }
+                              }
+                          })
+                      }
+                      lotsEds[ek] = le
+                      r.addView(le, LinearLayout.LayoutParams(px(52), ViewGroup.LayoutParams.WRAP_CONTENT))
                       fun btn(t: String, c: Int, k: String) = TextView(this).apply {
                           text = t; textSize = 14f; setTypeface(null, Typeface.BOLD); setTextColor(Color.WHITE); gravity = Gravity.CENTER
                           background = bg(c); setPadding(0, px(10), 0, px(10))
                           setOnClickListener { trade(k) }
                       }
-                      r.addView(btn("Enter", 0xFF1E8E3E.toInt(), ek), LinearLayout.LayoutParams(px(76), ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = px(6) })
-                      r.addView(btn("Exit", 0xFFC62828.toInt(), xk), LinearLayout.LayoutParams(px(76), ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = px(6) })
+                      r.addView(btn("Enter", 0xFF1E8E3E.toInt(), ek), LinearLayout.LayoutParams(px(68), ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = px(4) })
+                      r.addView(btn("Exit", 0xFFC62828.toInt(), xk), LinearLayout.LayoutParams(px(68), ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = px(6) })
                       root.addView(r)
                   }
                   setContentView(android.widget.ScrollView(this).apply { addView(root) })
@@ -3097,7 +3197,9 @@ jobs:
 
               private fun trade(k: String) {
                   if (!Prefs.armed(this)) { Toast.makeText(applicationContext, "Locked: tick Lock first", Toast.LENGTH_SHORT).show(); return }
-                  startActivity(Intent(this, ManualActivity::class.java).putExtra("k", k))
+                  val n = if (k.endsWith("e")) lotsEds[k]?.text?.toString()?.trim()?.toIntOrNull() else 1
+                  if (k.endsWith("e") && (n == null || n < 1 || n > 50)) { Toast.makeText(applicationContext, "Lots: type 1 to 50", Toast.LENGTH_SHORT).show(); return }
+                  startActivity(Intent(this, ManualActivity::class.java).putExtra("k", k).putExtra("n", n ?: 1))
               }
 
               /** Status of each strategy from the PT list the widget already reads (e.g. Live-Entered, Active). */
